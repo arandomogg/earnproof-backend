@@ -1,10 +1,22 @@
+import SwaggerParser from "@apidevtools/swagger-parser";
+import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger";
+import { Test } from "@nestjs/testing";
+import { ApiErrorDto, FieldViolationDto } from "../dto/api-error.dto";
+import { AuthGuard } from "../guards/auth.guard";
 import { buildAuthorizationMatrix } from "../guards/authorization-policy.registry";
+import {
+  API_KEY_AUTH_SCHEME,
+  API_KEY_AUTH_SCHEME_DEFINITION,
+  GLOBAL_API_RESPONSES,
+  SESSION_AUTH_SCHEME,
+  SESSION_AUTH_SCHEME_DEFINITION,
+} from "../swagger/security-schemes";
 import {
   SYNTHETIC_BOOKMARK_USER,
   SYNTHETIC_VALID_BOOKMARK_REQUEST,
 } from "../../../test/fixtures/saved-query-bookmark.fixtures";
 import { SavedQueryBookmarkController } from "./saved-query-bookmark.controller";
-import type { SavedQueryBookmarkService } from "./saved-query-bookmark.service";
+import { SavedQueryBookmarkService } from "./saved-query-bookmark.service";
 
 describe("SavedQueryBookmarkController", () => {
   it("declares explicit authenticated user authorization policies on all routes", () => {
@@ -66,5 +78,51 @@ describe("SavedQueryBookmarkController", () => {
       SYNTHETIC_BOOKMARK_USER,
       "sqb_1",
     );
+  });
+
+  it("generates a valid OpenAPI document with summaries, 401 responses, and registered security schemes", async () => {
+    const mod = await Test.createTestingModule({
+      controllers: [SavedQueryBookmarkController],
+      providers: [{ provide: SavedQueryBookmarkService, useValue: {} }],
+    })
+      .overrideGuard(AuthGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
+
+    const app = mod.createNestApplication();
+    app.setGlobalPrefix("api/v1");
+    const config = new DocumentBuilder()
+      .setTitle("EarnProof API")
+      .setVersion("0.1.0")
+      .addBearerAuth(SESSION_AUTH_SCHEME_DEFINITION, SESSION_AUTH_SCHEME)
+      .addBearerAuth(API_KEY_AUTH_SCHEME_DEFINITION, API_KEY_AUTH_SCHEME)
+      .addGlobalResponse(...GLOBAL_API_RESPONSES)
+      .build();
+
+    const document = SwaggerModule.createDocument(app, config, {
+      extraModels: [ApiErrorDto, FieldViolationDto],
+    });
+
+    await expect(SwaggerParser.validate(document as never)).resolves.toBeDefined();
+    expect(document.paths).toHaveProperty("/api/v1/bookmarks/queries.post");
+    expect(document.paths).toHaveProperty("/api/v1/bookmarks/queries/resume.post");
+    expect(document.paths).toHaveProperty("/api/v1/bookmarks/queries/{bookmarkId}.delete");
+
+    const defined = Object.keys(document.components?.securitySchemes ?? {});
+    for (const item of Object.values(document.paths)) {
+      for (const method of ["post", "delete"] as const) {
+        const op = item?.[method];
+        if (!op) continue;
+        expect(op.summary).toBeTruthy();
+        expect(op.responses).toHaveProperty("401");
+        for (const req of op.security ?? []) {
+          for (const scheme of Object.keys(req)) {
+            expect(defined).toContain(scheme);
+          }
+        }
+      }
+    }
+
+    await app.close();
   });
 });
